@@ -26,10 +26,6 @@ jobs:
       - name: Checkout dashboard repo
         uses: actions/checkout@v4
 
-      - name: Setup GitHub CLI
-        uses: cli/cli@v3
-      - run: gh auth setup-git
-
       - name: Generate Markdown table
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
