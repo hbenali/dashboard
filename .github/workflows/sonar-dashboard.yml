@@ -1,0 +1,91 @@
+name: Generate Sonar Workflow Dashboard
+
+on:
+  workflow_dispatch:
+    inputs:
+      maintenance:
+        description: 'Maintenance branch suffix (e.g., 7.1.x)'
+        required: true
+        default: '7.1.x'
+  schedule:
+    - cron: '0 3 * * *'  # daily at 03:00 UTC
+
+env:
+  TARGET_BRANCH: dashboard
+  TARGET_FILE: SONAR_DASHBOARD.md
+  ORGS: "Meeds-io exoplatform"  # space-separated orgs
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+
+    steps:
+      - name: Checkout dashboard repo
+        uses: actions/checkout@v4
+
+      - name: Setup GitHub CLI
+        uses: cli/cli@v3
+      - run: gh auth setup-git
+
+      - name: Generate Markdown table
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MAINTENANCE: ${{ github.event.inputs.maintenance || '7.1.x' }}
+        run: |
+          echo "# 🧭 Sonar Workflow Dashboard" > $TARGET_FILE
+          echo "" >> $TARGET_FILE
+          echo "_Generated on $(date -u)_" >> $TARGET_FILE
+          echo "" >> $TARGET_FILE
+
+          for ORG in $ORGS; do
+            echo "## Organization: $ORG" >> $TARGET_FILE
+            echo "" >> $TARGET_FILE
+            echo "| Repository | develop | stable/${MAINTENANCE} |" >> $TARGET_FILE
+            echo "|-------------|----------|----------------------|" >> $TARGET_FILE
+
+            gh repo list $ORG --limit 1000 --json name,isArchived > repos.json
+
+            for REPO in $(jq -r '.[] | select(.isArchived==false) | .name' repos.json); do
+              REPO_URL="https://github.com/${ORG}/${REPO}"
+
+              # default cells
+              DEV_CELL="—"
+              STABLE_CELL="—"
+
+              # check develop
+              if gh api -H "Accept: application/vnd.github.v3+json" \
+                   /repos/$ORG/$REPO/contents/.github/workflows/sonar.yml?ref=develop \
+                   >/dev/null 2>&1; then
+                DEV_BADGE="![develop](https://github.com/${ORG}/${REPO}/actions/workflows/sonar.yml/badge.svg?branch=develop)"
+                DEV_LINK="https://github.com/${ORG}/${REPO}/actions/workflows/sonar.yml?query=branch:develop"
+                DEV_CELL="[${DEV_BADGE}](${DEV_LINK})"
+              fi
+
+              # check stable/$MAINTENANCE
+              if gh api -H "Accept: application/vnd.github.v3+json" \
+                   /repos/$ORG/$REPO/contents/.github/workflows/sonar.yml?ref=stable/${MAINTENANCE} \
+                   >/dev/null 2>&1; then
+                STABLE_BADGE="![stable/${MAINTENANCE}](https://github.com/${ORG}/${REPO}/actions/workflows/sonar.yml/badge.svg?branch=stable/${MAINTENANCE})"
+                STABLE_LINK="https://github.com/${ORG}/${REPO}/actions/workflows/sonar.yml?query=branch:stable/${MAINTENANCE}"
+                STABLE_CELL="[${STABLE_BADGE}](${STABLE_LINK})"
+              fi
+
+              echo "| [${REPO}](${REPO_URL}) | ${DEV_CELL} | ${STABLE_CELL} |" >> $TARGET_FILE
+            done
+
+            echo "" >> $TARGET_FILE
+          done
+
+      - name: Commit and push Markdown table
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git checkout -B $TARGET_BRANCH
+          mkdir -p docs
+          mv $TARGET_FILE docs/$TARGET_FILE
+          git add docs/$TARGET_FILE
+          git commit -m "Update Sonar dashboard ($(date -u))" || echo "No changes to commit"
+          git push --force origin $TARGET_BRANCH
